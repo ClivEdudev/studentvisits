@@ -1,50 +1,39 @@
-# Student visits (Netlify version)
+# Student visits
 
 A private web app for institute staff. Staff open it on their phone, and it lists the students who live near where they're standing, nearest first, so they can plan home visits.
 
-## How it stays hidden and safe
+## How sign-in keeps strangers out
 
-**1. The site is invisible to strangers.** Every address on the site shows a plain "Page not found" to anyone without an access cookie: `/`, `/admin`, the scripts, the API, everything. A search engine, a curious visitor or someone guessing addresses sees nothing that hints an app exists. The only way in is a **personal access link** that an admin creates:
+**Passkeys, not passwords.** Each person signs in with the fingerprint, face or screen lock on their own phone or laptop. There is no password to guess, steal, reuse or phish, and a passkey only works on this site's real address.
 
-- Each link works **once**, on **one device**, and expires if it isn't opened within 2 hours to 7 days (you choose).
-- Opening it unlocks the site on that device for 180 days.
-- **Revoke** removes a device's access at once. Its next request shows "Page not found", even if someone was signed in on it.
-- A wrong or used link looks exactly like any other missing page. Repeated wrong guesses from one IP are blocked.
+- **Admin-only accounts:** There's no sign-up page. An admin creates each account, which produces a **one-time setup link**. The person opens it on their phone and confirms with their fingerprint or face, and that's their passkey.
+- **One use per link:** A setup link stops working once it's used. Making a new one cancels the old one.
+- **More devices:** **Add device** makes a new link for a second phone or a laptop. **Reset** removes all of a person's passkeys and signs them out everywhere, for example after a lost phone. **Disable** blocks them at once.
+- **Sessions:** You're signed out after 30 minutes idle and always after 12 hours.
+- **Rate limits:** Repeated failed attempts from one connection are slowed down.
 
-**2. Sign-in still needs three things:** the unlocked device, a password, and a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator or Aegis).
-
-- **Wrong attempts:** 5 wrong attempts lock that username for 15 minutes.
-- **Timeouts:** You're signed out after 30 minutes idle and always after 12 hours.
-- **Bound to the device:** A session works only together with the device's access cookie, so a stolen session cookie alone is useless.
-- **Disabling and resets:** Disabling, resetting or changing a password signs that person out everywhere.
-
-**3. Student data is encrypted before it's stored.** Records live in Netlify Blobs, encrypted with AES-256-GCM using your own key (`SV_DATA_KEY`). Someone who could read the storage directly would see only random bytes.
+**Student data is encrypted before it's stored.** Records live in Netlify Blobs, encrypted with AES-256-GCM using your own key (`SV_DATA_KEY`).
 
 **Also:**
-- Passwords are hashed with scrypt, and each authenticator code can be used only once.
 - Cookies are `__Host-`, HttpOnly, Secure and SameSite, and the app blocks cross-site requests.
 - A strict Content-Security-Policy stops the page loading anything from another site.
-- There are no Google, Yandex or analytics requests. The font, icons and map code are stored in the app.
-- The activity log records sign-ins, failed attempts, searches, records opened, visits, imports, exports, account changes and access links. A staff member's position is never stored.
+- No Google, Yandex or analytics. The site is marked `noindex` so search engines don't list it.
+- The activity log records sign-ins, failed attempts, searches, records opened, visits, imports, exports and account changes. A staff member's position is never stored.
 
-## Deploying to Netlify (about 15 minutes)
+## Deploying to Netlify
 
-1. **Create the secrets.** On any computer with Node.js, run `npm run secrets` in this folder. It prints four random values. Keep them private.
-2. **Put the code on GitHub** in a **private** repository.
-3. **Create the site in Netlify:** Add new site → Import from Git → pick the repo.
-   - Keep the **random site name** Netlify suggests. Don't call it anything like "student-map".
-   - Build command: leave empty. Publish directory: `public`.
-4. **Add the environment variables.** Go to Site configuration → Environment variables and add `SV_DATA_KEY`, `SV_SESSION_SECRET`, `SV_DOOR_SECRET` and `SV_SETUP_KEY`, with "Contains secret values" ticked. Optionally add `SV_APP_NAME`. Then trigger a deploy.
-5. **Create the first admin.** On your own phone or laptop, open `https://<your-site>.netlify.app/api/door/<SV_SETUP_KEY>`. You'll see the username `admin` and a temporary password. Sign in, scan the QR code with your authenticator app and choose a password.
-6. **Delete `SV_SETUP_KEY`** in Netlify and redeploy. The setup link only works while there are no accounts, but removing it closes it completely.
-7. **Add people.** In Admin, use Staff accounts → create an account (a temporary password is shown once), then Access links → create a link for their device. Give both to them privately, for example in person or a direct message.
+1. **Deploy this folder** to the Netlify site. Build command: none. Publish directory: `public`.
+2. **Add the environment variables** under Site configuration → Environment variables: `SV_DATA_KEY`, `SV_SESSION_SECRET` and `SV_SETUP_KEY`. `npm run secrets` makes fresh values. Then redeploy so the functions pick them up.
+3. **Create the first admin.** On your own phone, open `https://<your-site>.netlify.app/setup/<SV_SETUP_KEY>` and press **Create passkey**. This link only works while there are no accounts.
+4. **Delete `SV_SETUP_KEY`** and redeploy.
+5. **Add staff:** Admin → Staff accounts → Create. Send the setup link privately.
 
 **Keep these safe:**
-- **Netlify account:** Turn on two-factor sign-in for your Netlify and GitHub accounts. Anyone who controls the Netlify account controls the site.
-- **Previews:** Under Build & deploy, turn off deploy previews and branch deploys.
-- **The data key:** Never change `SV_DATA_KEY` after data exists. The data can't be read without it. Keep a copy offline.
-- **Signing secrets:** Changing `SV_DOOR_SECRET` locks every device out, so everyone would need a new access link. Changing `SV_SESSION_SECRET` signs everyone out.
-- **Custom domains:** A `*.netlify.app` address doesn't appear in public certificate logs, but a custom domain does. The site would still show only "Page not found" to strangers.
+- **Netlify and GitHub accounts:** Turn on two-factor sign-in. Whoever controls the Netlify account controls the site and its data.
+- **The data key:** Never change `SV_DATA_KEY` once real data exists, because the data can't be read without it. Keep a copy offline.
+- **The session secret:** Changing `SV_SESSION_SECRET` signs everyone out.
+- **Previews:** Turn off deploy previews and branch deploys.
+- **Your admin passkey:** Add a second admin device with **Add device**, so a lost phone doesn't lock you out.
 
 ## Adding the Andijan street map
 
@@ -74,7 +63,7 @@ Use a recent date from https://maps.protomaps.com/builds. Put `map.pmtiles` in t
 
 ```bash
 npm install
-npm run dev            # prints a local setup link
+npm run dev            # prints a local setup link (passkeys work on localhost)
 npm run demo-csv       # makes demo-students.csv with 60 fake students to import
 ```
 
@@ -83,9 +72,8 @@ Local data goes to `.local-data/`, encrypted with a test key.
 ## Files
 
 ```
-netlify/edge-functions/gate.js   the hidden front door, which runs before every request
-netlify/functions/api.mjs        the back end (sign-in, students, visits, admin, access links)
-lib/                             signing, encryption, passwords, authenticator codes, storage
+netlify/functions/api.mjs        the back end (passkey sign-in, students, visits, admin)
+lib/                             signing, encryption, storage
 public/                          the app (index.html, static/app.js, static/app.css, fonts, icons, map code)
 scripts/                         secrets generator, demo data, local test server
 ```

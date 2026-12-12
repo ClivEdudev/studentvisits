@@ -1,29 +1,34 @@
-// The whole back end: sign-in, authenticator codes, students, nearby search, visits,
-// imports, staff accounts, access links and the activity log.
-import QRCode from "qrcode";
+// The whole back end: passkey sign-in, students, nearby search, visits, imports,
+// staff accounts and the activity log.
+import { generateRegistrationOptions, verifyRegistrationResponse,
+         generateAuthenticationOptions, verifyAuthenticationResponse } from "@simplewebauthn/server";
 import * as db from "../../lib/store.mjs";
-import { sign, verify, getCookie, notFound, cookieNames } from "../../lib/sign.js";
-import { hashPassword, checkPassword, DUMMY_HASH, tempPassword, randomId, sha256,
-         newTotpSecret, checkTotp, totpUri } from "../../lib/secure.mjs";
+import { sign, verify, getCookie, cookieNames } from "../../lib/sign.js";
+import { randomId, sha256 } from "../../lib/secure.mjs";
 
 const E = (k) => process.env[k];
 const APP_NAME = () => E("SV_APP_NAME") || "Student visits";
-const IDLE = 30 * 60, ABSOLUTE = 12 * 3600, PENDING = 5 * 60, DOOR_DAYS = 180, MAX_RADIUS = 5000;
+const IDLE = 30 * 60, ABSOLUTE = 12 * 3600, CHALLENGE = 5 * 60, MAX_RADIUS = 5000;
 const now = () => Date.now() / 1000;
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-const json = (data, status = 200, headers = {}) =>
-  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
-
+const json = (data, status = 200, headers = {}) => {
+  const h = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
+  for (const [k, v] of Object.entries(headers)) for (const x of [].concat(v)) h.append(k, x);
+  return new Response(JSON.stringify(data), { status, headers: h });
+};
 function names() { return cookieNames(E("SV_INSECURE_DEV") === "1"); }
-function cookie(name, value, maxAge, sameSite = "Strict") {
-  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly${names().secure}; SameSite=${sameSite}; Max-Age=${maxAge}`;
+function cookie(name, value, maxAge) {
+  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly${names().secure}; SameSite=Strict; Max-Age=${maxAge}`;
 }
 function secret(k) {
   const v = E(k);
   if (!v || v.length < 32) throw new Error(`${k} is not set (needs 32+ characters)`);
   return v;
 }
+const CHAL = () => (names().secure ? "__Host-sv_chal" : "sv_chal");
+const b64u = (u8) => Buffer.from(u8).toString("base64url");
+const unb64u = (s) => new Uint8Array(Buffer.from(s, "base64url"));
 
 // ---------------------------------------------------------------- activity log (one encrypted blob per day)
 function dayKey(t = Date.now()) { return "audit/" + new Date(t).toISOString().slice(0, 10).replace(/-/g, ""); }
@@ -33,7 +38,7 @@ async function audit(ctx, user, action, detail = "") {
 }
 
 // ---------------------------------------------------------------- failed attempts (rate limiting)
-async function tooMany(key, limit = 5, windowS = 900) {
+async function tooMany(key, limit = 10, windowS = 900) {
   const d = await db.get("fail/" + sha256(key), { t: [] });
   return d.t.filter((t) => t > now() - windowS).length >= limit;
 }
@@ -44,33 +49,50 @@ async function addFail(key) {
 // ---------------------------------------------------------------- users + sessions
 const users = () => db.get("users", { next: 1, list: [] });
 const publicUser = (u) => ({ id: u.id, username: u.username, full_name: u.full_name, role: u.role, active: u.active,
-  totp_on: u.totp_on, must_change_pw: u.must_change, created: u.created });
+  passkeys: (u.creds || []).map((c) => ({ name: c.name, created: c.created, last_used: c.last_used || null })),
+  setup_pending: !!u.setup, created: u.created });
 
-async function sessionCookie(u, stage, door, issued) {
+async function sessionCookie(u, issued) {
   const t = now();
-  const tok = await sign({ t: "s", u: u.id, v: u.sv, st: stage, d: door, i: issued || t, l: t,
-    e: Math.floor(t + (stage === "ok" ? ABSOLUTE : PENDING)) }, secret("SV_SESSION_SECRET"));
-  return cookie(names().session, tok, stage === "ok" ? ABSOLUTE : PENDING);
+  const tok = await sign({ t: "s", u: u.id, v: u.sv, i: issued || t, l: t, e: Math.floor((issued || t) + ABSOLUTE) }, secret("SV_SESSION_SECRET"));
+  return cookie(names().session, tok, ABSOLUTE);
 }
-
-// Checks the access cookie on every API call (the Edge gate checks its signature; here we
-// also check that the access link behind it hasn't been revoked).
-async function doorOf(req) {
-  const d = await verify(getCookie(req, names().door), secret("SV_DOOR_SECRET"));
-  if (!d || d.t !== "door") return null;
-  const inv = (await db.get("invites", { list: [] })).list.find((x) => x.id === d.k);
-  return inv && !inv.revoked ? d : null;
-}
-
-async function load(req, ctx, needStage = "ok") {
+async function load(req) {
   const s = await verify(getCookie(req, names().session), secret("SV_SESSION_SECRET"));
-  if (!s || s.t !== "s" || s.st !== needStage) return null;
-  const limit = needStage === "ok" ? IDLE : PENDING;
-  if (now() - s.l > limit || now() - s.i > ABSOLUTE) return null;
-  if (s.d !== ctx.door.k) return null;                       // session only works with the access cookie it started with
+  if (!s || s.t !== "s") return null;
+  if (now() - s.l > IDLE || now() - s.i > ABSOLUTE) return null;
   const u = (await users()).list.find((x) => x.id === s.u);
-  if (!u || !u.active || u.sv !== s.v) return null;            // disabled, reset or password changed elsewhere
+  if (!u || !u.active || u.sv !== s.v) return null;            // disabled or reset: signed out everywhere
   return { user: u, s };
+}
+
+// ---------------------------------------------------------------- passkeys
+// A one-time setup link lets a person create a passkey (fingerprint / Face ID / screen lock)
+// on their own device. Afterwards they sign in with that passkey only: no password exists to guess or steal.
+async function findSetup(token) {
+  const all = await users();
+  const setupKey = E("SV_SETUP_KEY");
+  if (setupKey && setupKey.length >= 24 && token === setupKey && all.list.length === 0)
+    return { first: true, user: { id: 1, username: "admin", full_name: "Administrator", role: "admin", creds: [] } };
+  const h = sha256(token);
+  const u = all.list.find((x) => x.setup && x.setup.hash === h && x.active);
+  return u ? { first: false, user: u } : null;
+}
+async function challengeCookie(kind, challenge, extra = {}) {
+  const tok = await sign({ t: "chal", k: kind, c: challenge, ...extra, e: Math.floor(now() + CHALLENGE) }, secret("SV_SESSION_SECRET"));
+  return cookie(CHAL(), tok, CHALLENGE);
+}
+async function readChallenge(req, kind) {
+  const c = await verify(getCookie(req, CHAL()), secret("SV_SESSION_SECRET"));
+  if (!c || c.t !== "chal" || c.k !== kind) throw new HttpError(400, "That took too long. Try again.");
+  return c;
+}
+const clearChal = () => cookie(CHAL(), "", 0);
+function deviceName(req, given) {
+  if (given) return String(given).slice(0, 60);
+  const ua = req.headers.get("user-agent") || "";
+  const os = /iPhone|iPad/.test(ua) ? "iPhone/iPad" : /Android/.test(ua) ? "Android" : /Mac OS/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "Device";
+  return os;
 }
 
 // ---------------------------------------------------------------- geometry
@@ -125,140 +147,114 @@ function mapHeader(header) {
 }
 const csvCell = (v) => { const s = v === null || v === undefined ? "" : String(v); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
-// ---------------------------------------------------------------- access links
-async function redeemDoor(req, ctx, token) {
-  const ip = ctx.ip || "?";
-  if (await tooMany("door:" + ip, 10, 3600)) return notFound();
-  const setupKey = E("SV_SETUP_KEY");
-  const n = names();
-
-  // First run: the secret setup link creates the first admin, only while there are no accounts.
-  if (setupKey && setupKey.length >= 24 && token === setupKey) {
-    const u = await users();
-    if (u.list.length) return notFound();
-    const pw = tempPassword(), inviteId = randomId();
-    await db.update("users", { next: 1, list: [] }, (d) => {
-      if (d.list.length) throw new HttpError(404, "exists");
-      d.list.push({ id: d.next++, username: "admin", full_name: "Administrator", pw: hashPassword(pw), must_change: true,
-        totp: null, totp_on: false, last_step: 0, role: "admin", active: true, sv: 1, created: now() });
-    });
-    await db.update("invites", { list: [] }, (d) => { d.list.push({ id: inviteId, label: "First admin (setup link)", created: now(), used_at: now(), revoked: false, by: "setup" }); });
-    await audit(ctx, null, "setup", "first admin created");
-    const door = await sign({ t: "door", k: inviteId, n: "setup", e: Math.floor(now() + DOOR_DAYS * 86400) }, secret("SV_DOOR_SECRET"));
-    const html = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=robots content=noindex><title>Setup</title>
-<link rel=stylesheet href="/static/app.css"><main class="auth-side setup"><div class="auth-form"><h2>First admin created</h2>
-<p class="muted">Username: <code>admin</code></p><p class="muted">Temporary password (shown once):</p><p><code>${pw}</code></p>
-<p class="muted">This device can now open the site. Remove SV_SETUP_KEY from the Netlify settings so the link stops working for good.</p>
-<a class="btn primary block" href="/">Go to sign-in</a></div></main>`;
-    return new Response(html, {
-      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex", "referrer-policy": "no-referrer",
-        "content-security-policy": "default-src 'self'; style-src 'self'; font-src 'self'; script-src 'none'",
-        "set-cookie": cookie(n.door, door, DOOR_DAYS * 86400, "Lax") } });
-  }
-
-  const h = sha256(token);
-  let inv = null;
-  try {
-    inv = await db.update("invites", { list: [] }, (d) => {
-      const x = d.list.find((i) => i.token_hash === h);
-      if (!x || x.revoked || x.used_at || x.expires < now()) return null;
-      x.used_at = now(); x.used_ip = ip; delete x.token_hash;     // single use: the link stops working now
-      return { ...x };
-    });
-  } catch (_) { inv = null; }
-  if (!inv) { await addFail("door:" + ip); return notFound(); }
-  await audit(ctx, null, "access_link_used", inv.label);
-  const door = await sign({ t: "door", k: inv.id, n: inv.label, e: Math.floor(now() + DOOR_DAYS * 86400) }, secret("SV_DOOR_SECRET"));
-  return new Response(null, { status: 302, headers: { location: "/", "cache-control": "no-store", "referrer-policy": "no-referrer",
-    "set-cookie": cookie(n.door, door, DOOR_DAYS * 86400, "Lax") } });
-}
-
 // ---------------------------------------------------------------- router
 export default async (req, context) => {
   const ctx = { ip: context && context.ip };
   const url = new URL(req.url);
   const p = url.pathname.replace(/\/+$/, "");
   const m = req.method;
+  const rpID = url.hostname, origin = url.origin;
   try {
-    if (p.startsWith("/api/door/") && m === "GET") return await redeemDoor(req, ctx, decodeURIComponent(p.slice(10)));
-
-    ctx.door = await doorOf(req);
-    if (!ctx.door) {
-      // Revoked or forged access: forget it on this device, so every page shows "Page not found" from now on.
-      const r = notFound();
-      if (getCookie(req, names().door)) { r.headers.append("set-cookie", cookie(names().door, "", 0, "Lax")); r.headers.append("set-cookie", cookie(names().session, "", 0)); }
-      return r;
-    }
     if (m !== "GET") {
       // Changes must come from this site's own page: blocks cross-site request forgery.
-      const origin = req.headers.get("origin");
-      if (req.headers.get("x-sv") !== "1" || (origin && new URL(origin).host !== url.host)) throw new HttpError(400, "Bad request");
+      const o = req.headers.get("origin");
+      if (req.headers.get("x-sv") !== "1" || (o && new URL(o).host !== url.host)) throw new HttpError(400, "Bad request");
     }
     const body = m === "POST" ? await req.json().catch(() => ({})) : {};
-    const n = names();
+    let mm;
 
-    // ------------------------------------------------ sign-in
-    if (p === "/api/login" && m === "POST") {
-      const username = String(body.username || "").trim().toLowerCase(), password = String(body.password || "");
-      if (await tooMany("u:" + username) || await tooMany("ip:" + ctx.ip, 15)) {
-        await audit(ctx, null, "login_blocked", username); throw new HttpError(429, "Too many attempts. Wait 15 minutes.");
-      }
-      const u = (await users()).list.find((x) => x.username === username && x.active);
-      const ok = checkPassword(password, u ? u.pw : DUMMY_HASH) && !!u;
-      if (!ok) {
-        await addFail("u:" + username); await addFail("ip:" + ctx.ip);
-        await audit(ctx, null, "login_failed", username); throw new HttpError(401, "Wrong username or password");
-      }
-      let out = { next: "code" };
-      if (!u.totp_on) {
-        const sec = newTotpSecret();
-        await db.update("users", null, (d) => { d.list.find((x) => x.id === u.id).totp = sec; });
-        out = { next: "enroll", secret: sec, qr: await QRCode.toDataURL(totpUri(sec, u.username, APP_NAME()), { margin: 1, width: 240 }) };
-      }
-      await audit(ctx, u, "password_ok");
-      return json(out, 200, { "set-cookie": await sessionCookie(u, "pending", ctx.door.k) });
+    // ------------------------------------------------ passkey setup (from a one-time link)
+    if ((mm = p.match(/^\/api\/setup\/([\w-]{20,})$/)) && m === "GET") {
+      const s = await findSetup(mm[1]);
+      if (!s) { await addFail("setup:" + ctx.ip); throw new HttpError(404, "This setup link isn't valid any more. Ask your admin for a new one."); }
+      return json({ username: s.user.username, full_name: s.user.full_name, first: s.first, existing: (s.user.creds || []).length });
+    }
+    if ((mm = p.match(/^\/api\/setup\/([\w-]{20,})\/options$/)) && m === "POST") {
+      if (await tooMany("setup:" + ctx.ip)) throw new HttpError(429, "Too many attempts. Wait 15 minutes.");
+      const s = await findSetup(mm[1]);
+      if (!s) throw new HttpError(404, "This setup link isn't valid any more. Ask your admin for a new one.");
+      const opts = await generateRegistrationOptions({
+        rpName: APP_NAME(), rpID, userName: s.user.username, userDisplayName: s.user.full_name || s.user.username,
+        userID: new TextEncoder().encode("sv-user-" + s.user.id), attestationType: "none",
+        excludeCredentials: (s.user.creds || []).map((c) => ({ id: c.id, transports: c.transports })),
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      });
+      return json(opts, 200, { "set-cookie": await challengeCookie("reg", opts.challenge, { s: sha256(mm[1]) }) });
+    }
+    if ((mm = p.match(/^\/api\/setup\/([\w-]{20,})\/verify$/)) && m === "POST") {
+      const c = await readChallenge(req, "reg");
+      if (c.s !== sha256(mm[1])) throw new HttpError(400, "Try again.");
+      const s = await findSetup(mm[1]);
+      if (!s) throw new HttpError(404, "This setup link isn't valid any more. Ask your admin for a new one.");
+      let v;
+      try {
+        v = await verifyRegistrationResponse({ response: body.response, expectedChallenge: c.c, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true });
+      } catch (e) { v = { verified: false }; }
+      if (!v.verified) { await addFail("setup:" + ctx.ip); throw new HttpError(400, "Your device didn't confirm the passkey. Try again."); }
+      const cr = v.registrationInfo.credential;
+      const cred = { id: cr.id, publicKey: b64u(cr.publicKey), counter: cr.counter, transports: cr.transports || [],
+        name: deviceName(req, body.device), created: now() };
+      const u = await db.update("users", { next: 1, list: [] }, (d) => {
+        let x;
+        if (s.first) {
+          if (d.list.length) throw new HttpError(404, "This setup link isn't valid any more.");
+          x = { id: d.next++, username: "admin", full_name: "Administrator", role: "admin", active: true, sv: 1, creds: [], setup: null, created: now() };
+          d.list.push(x);
+        } else {
+          x = d.list.find((y) => y.id === s.user.id);
+          if (!x || !x.setup || x.setup.hash !== sha256(mm[1])) throw new HttpError(404, "This setup link isn't valid any more.");
+        }
+        x.creds = (x.creds || []).concat(cred);
+        x.setup = null;                                           // the link works once
+        return { ...x };
+      });
+      await audit(ctx, u, s.first ? "setup" : "passkey_added", cred.name);
+      return json({ ok: true }, 200, { "set-cookie": [await sessionCookie(u), clearChal()] });
     }
 
-    if (p === "/api/2fa" && m === "POST") {
-      const sess = await load(req, ctx, "pending");
-      if (!sess) throw new HttpError(401, "Start again from the password step");
-      const u = sess.user;
-      if (await tooMany("2fa:" + u.id)) throw new HttpError(429, "Too many attempts. Wait 15 minutes.");
-      const step = checkTotp(u.totp, String(body.code || "").replace(/\s/g, ""));
-      if (step === null || step <= (u.last_step || 0)) {
-        await addFail("2fa:" + u.id); await audit(ctx, u, "2fa_failed");
-        throw new HttpError(401, "That code didn't work. Check your phone's clock and try again.");
+    // ------------------------------------------------ passkey sign-in
+    if (p === "/api/login/options" && m === "POST") {
+      if (await tooMany("ip:" + ctx.ip, 20)) throw new HttpError(429, "Too many attempts. Wait 15 minutes.");
+      const opts = await generateAuthenticationOptions({ rpID, userVerification: "required", allowCredentials: [] });
+      return json(opts, 200, { "set-cookie": await challengeCookie("auth", opts.challenge) });
+    }
+    if (p === "/api/login/verify" && m === "POST") {
+      const c = await readChallenge(req, "auth");
+      const credId = body.response && body.response.id;
+      const all = await users();
+      const u = all.list.find((x) => (x.creds || []).some((k) => k.id === credId));
+      const cred = u && u.creds.find((k) => k.id === credId);
+      let v = { verified: false };
+      if (cred && u.active) {
+        try {
+          v = await verifyAuthenticationResponse({ response: body.response, expectedChallenge: c.c, expectedOrigin: origin, expectedRPID: rpID,
+            credential: { id: cred.id, publicKey: unb64u(cred.publicKey), counter: cred.counter, transports: cred.transports }, requireUserVerification: true });
+        } catch (e) { v = { verified: false }; }
       }
-      await db.update("users", null, (d) => { const x = d.list.find((y) => y.id === u.id); x.totp_on = true; x.last_step = step; });
-      await audit(ctx, u, "login", ctx.door.n || "");
-      return json({ ok: true, must_change_pw: !!u.must_change }, 200, { "set-cookie": await sessionCookie(u, "ok", ctx.door.k) });
+      if (!v.verified) {
+        await addFail("ip:" + ctx.ip); await audit(ctx, u && u.active ? u : null, "login_failed", u && !u.active ? `${u.username} (disabled)` : "unknown passkey");
+        throw new HttpError(401, "That passkey isn't recognised here. Ask your admin for a setup link.");
+      }
+      await db.update("users", null, (d) => {
+        const k = d.list.find((y) => y.id === u.id).creds.find((x) => x.id === credId);
+        k.counter = v.authenticationInfo.newCounter; k.last_used = now();
+      });
+      await audit(ctx, u, "login", cred.name);
+      return json({ ok: true }, 200, { "set-cookie": [await sessionCookie(u), clearChal()] });
     }
 
-    if (p === "/api/logout" && m === "POST") return json({ ok: true }, 200, { "set-cookie": cookie(n.session, "", 0) });
+    if (p === "/api/logout" && m === "POST") return json({ ok: true }, 200, { "set-cookie": cookie(names().session, "", 0) });
 
-    // everything below needs a full sign-in
-    const sess = await load(req, ctx);
+    // everything below needs a signed-in person
+    const sess = await load(req);
     if (!sess) throw new HttpError(401, "Sign in again");
     const me = sess.user;
-    const refresh = { "set-cookie": await sessionCookie(me, "ok", ctx.door.k, sess.s.i) }; // sliding idle timeout
+    const refresh = { "set-cookie": await sessionCookie(me, sess.s.i) }; // sliding idle timeout
     const reply = (data, status = 200) => json(data, status, refresh);
     const isAdmin = me.role === "admin";
-    const needAdmin = () => { if (!isAdmin) throw new HttpError(403, "Admins only"); };
 
     if (p === "/api/me" && m === "GET")
-      return reply({ username: me.username, full_name: me.full_name, role: me.role, must_change_pw: !!me.must_change, app_name: APP_NAME() });
-
-    if (p === "/api/password" && m === "POST") {
-      if (!checkPassword(String(body.current || ""), me.pw)) throw new HttpError(400, "Current password is wrong");
-      const nw = String(body.new || "");
-      if (nw.length < 10) throw new HttpError(400, "Use at least 10 characters");
-      if (nw === String(body.current)) throw new HttpError(400, "Choose a password different from the temporary one");
-      let fresh;
-      await db.update("users", null, (d) => { const x = d.list.find((y) => y.id === me.id); x.pw = hashPassword(nw); x.must_change = false; x.sv++; fresh = { ...x }; });
-      await audit(ctx, me, "password_changed");
-      return json({ ok: true }, 200, { "set-cookie": await sessionCookie(fresh, "ok", ctx.door.k) }); // other devices are signed out
-    }
-    if (me.must_change) throw new HttpError(403, "Change your password first");
+      return reply({ username: me.username, full_name: me.full_name, role: me.role, app_name: APP_NAME() });
 
     // ------------------------------------------------ staff: nearby + students
     if (p === "/api/nearby" && m === "GET") {
@@ -280,7 +276,6 @@ export default async (req, context) => {
       return reply({ students: out, radius: r });
     }
 
-    let mm;
     if ((mm = p.match(/^\/api\/students\/(\d+)$/)) && m === "GET") {
       const id = +mm[1];
       const [st, vs, us] = await Promise.all([db.get("students", { list: [] }), db.get("visits", { list: [] }), users()]);
@@ -304,7 +299,7 @@ export default async (req, context) => {
 
     // ------------------------------------------------ admin
     if (!p.startsWith("/api/admin/")) throw new HttpError(404, "Not found");
-    needAdmin();
+    if (!isAdmin) throw new HttpError(403, "Admins only");
 
     if (p === "/api/admin/stats" && m === "GET") {
       const [st, vs, us] = await Promise.all([db.get("students", { list: [] }), db.get("visits", { list: [] }), users()]);
@@ -368,59 +363,35 @@ export default async (req, context) => {
     if (p === "/api/admin/users" && m === "POST") {
       const username = String(body.username || "").trim().toLowerCase(), role = body.role === "admin" ? "admin" : "staff";
       if (!/^[a-z0-9._]{3,40}$/.test(username)) throw new HttpError(400, "Username: 3–40 letters, digits, dots or underscores");
-      const pw = tempPassword();
+      const token = randomId(24);
       await db.update("users", { next: 1, list: [] }, (d) => {
         if (d.list.some((x) => x.username === username)) throw new HttpError(400, "That username is taken");
-        d.list.push({ id: d.next++, username, full_name: String(body.full_name || "").slice(0, 100), pw: hashPassword(pw), must_change: true,
-          totp: null, totp_on: false, last_step: 0, role, active: true, sv: 1, created: now() });
+        d.list.push({ id: d.next++, username, full_name: String(body.full_name || "").slice(0, 100), role, active: true, sv: 1,
+          creds: [], setup: { hash: sha256(token), created: now() }, created: now() });
       });
       await audit(ctx, me, "user_created", `${username} (${role})`);
-      return reply({ ok: true, temp_password: pw });
+      return reply({ ok: true, link: `${origin}/setup/${token}` });
     }
-    if ((mm = p.match(/^\/api\/admin\/users\/(\d+)\/(reset|disable|enable)$/)) && m === "POST") {
+    if ((mm = p.match(/^\/api\/admin\/users\/(\d+)\/(link|reset|disable|enable)$/)) && m === "POST") {
       const id = +mm[1], action = mm[2];
-      if (id === me.id && action !== "enable") throw new HttpError(400, "You can't do that to your own account");
-      const pw = action === "reset" ? tempPassword() : null;
+      if (id === me.id && (action === "disable" || action === "reset")) throw new HttpError(400, "You can't do that to your own account");
+      const token = action === "link" || action === "reset" ? randomId(24) : null;
       const target = await db.update("users", null, (d) => {
         const x = d.list.find((y) => y.id === id); if (!x) return null;
-        if (action === "reset") Object.assign(x, { pw: hashPassword(pw), must_change: true, totp: null, totp_on: false, last_step: 0 });
-        if (action === "disable") x.active = false;
+        if (token) x.setup = { hash: sha256(token), created: now() };   // a new link replaces any older one
+        if (action === "reset") { x.creds = []; x.sv++; }                // removes every passkey and signs them out
+        if (action === "disable") { x.active = false; x.sv++; }
         if (action === "enable") x.active = true;
-        x.sv++;                                                    // signs them out everywhere
         return x.username;
       });
       if (!target) throw new HttpError(404, "Not found");
       await audit(ctx, me, "user_" + action, target);
-      return reply(pw ? { ok: true, temp_password: pw } : { ok: true });
+      return reply(token ? { ok: true, link: `${origin}/setup/${token}` } : { ok: true });
     }
     if (p === "/api/admin/audit" && m === "GET") {
       const out = [];
       for (let i = 0; i < 60 && out.length < 300; i++) out.push(...(await db.get(dayKey(Date.now() - i * 86400000), { list: [] })).list.reverse());
       return reply({ audit: out.slice(0, 300) });
-    }
-    if (p === "/api/admin/invites" && m === "GET") {
-      const inv = await db.get("invites", { list: [] });
-      return reply({ invites: inv.list.map(({ token_hash, ...x }) => ({ ...x, pending: !!token_hash })).reverse() });
-    }
-    if (p === "/api/admin/invites" && m === "POST") {
-      const label = String(body.label || "").trim().slice(0, 80);
-      if (!label) throw new HttpError(400, "Say who the link is for");
-      const hours = Math.max(1, Math.min(168, Number(body.hours) || 48));
-      const token = randomId(24);
-      await db.update("invites", { list: [] }, (d) => {
-        d.list.push({ id: randomId(), label, token_hash: sha256(token), created: now(), expires: now() + hours * 3600, used_at: null, revoked: false, by: me.username });
-      });
-      await audit(ctx, me, "access_link_created", label);
-      return reply({ ok: true, link: `${url.origin}/api/door/${token}`, hours });
-    }
-    if ((mm = p.match(/^\/api\/admin\/invites\/([\w-]+)\/revoke$/)) && m === "POST") {
-      if (mm[1] === ctx.door.k) throw new HttpError(400, "That's the access you're using right now");
-      const label = await db.update("invites", { list: [] }, (d) => {
-        const x = d.list.find((y) => y.id === mm[1]); if (!x) return null; x.revoked = true; delete x.token_hash; return x.label;
-      });
-      if (!label) throw new HttpError(404, "Not found");
-      await audit(ctx, me, "access_revoked", label);
-      return reply({ ok: true });
     }
     throw new HttpError(404, "Not found");
   } catch (e) {

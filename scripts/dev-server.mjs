@@ -14,12 +14,11 @@ process.env.SV_DOOR_SECRET ||= "local-dev-door-secret-0123456789abcdefghij";
 process.env.SV_SETUP_KEY ||= "local-setup-key-0123456789abcdef";
 globalThis.Netlify = { env: { get: (k) => process.env[k] } };
 
-const gate = (await import("../netlify/edge-functions/gate.js")).default;
 const api = (await import("../netlify/functions/api.mjs")).default;
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".pmtiles": "application/octet-stream" };
 
 async function staticFile(url) {
-  let p = url.pathname === "/" || url.pathname === "/admin" ? "/index.html" : url.pathname;
+  let p = url.pathname === "/" || url.pathname === "/admin" || url.pathname.startsWith("/setup/") ? "/index.html" : url.pathname;
   const f = path.join(root, "public", path.normalize(p));
   if (!f.startsWith(path.join(root, "public"))) return new Response("Not found", { status: 404 });
   try { return new Response(await fs.readFile(f), { headers: { "content-type": TYPES[path.extname(f)] || "application/octet-stream" } }); }
@@ -32,8 +31,8 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const request = new Request(url, { method: req.method, headers: req.headers, body: ["GET", "HEAD"].includes(req.method) ? undefined : Buffer.concat(chunks) });
   const ctx = { ip: req.socket.remoteAddress };
-  const r = await gate(request, { ...ctx, next: async () => url.pathname.startsWith("/api/") ? api(request, ctx) : staticFile(url) });
+  const r = url.pathname.startsWith("/api/") ? await api(request, ctx) : await staticFile(url);
   const headers = {}; r.headers.forEach((v, k) => { headers[k] = k === "set-cookie" ? r.headers.getSetCookie() : v; });
   res.writeHead(r.status, headers);
   res.end(Buffer.from(await r.arrayBuffer()));
-}).listen(port, () => console.log(`Local test server: http://localhost:${port}/api/door/${process.env.SV_SETUP_KEY}  (first-run setup link)`));
+}).listen(port, () => console.log(`Local test server: http://localhost:${port}/setup/${process.env.SV_SETUP_KEY}  (first-run setup link)`));

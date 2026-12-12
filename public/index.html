@@ -22,9 +22,9 @@
       <p class="eyebrow">Staff only</p>
       <h1>See which students live <em>near you</em>, wherever you are.</h1>
       <ul class="hero-points">
-        <li><svg><use href="/static/icons.svg#i-eye-off"/></svg>Invisible to anyone without a personal invitation</li>
+        <li><svg><use href="/static/icons.svg#i-fingerprint"/></svg>Sign in with your fingerprint or face. No passwords</li>
+        <li><svg><use href="/static/icons.svg#i-users"/></svg>Only people the admin adds can get in</li>
         <li><svg><use href="/static/icons.svg#i-shield-check"/></svg>Student records are encrypted at rest</li>
-        <li><svg><use href="/static/icons.svg#i-key-round"/></svg>Password plus a code from your phone</li>
         <li><svg><use href="/static/icons.svg#i-scroll-text"/></svg>Every record opened is logged</li>
       </ul>
     </div>
@@ -32,44 +32,28 @@
   </aside>
 
   <section class="auth-side">
-    <form id="f-login" class="auth-form" autocomplete="on">
+    <div id="f-login" class="auth-form">
+      <div class="step-icon"><svg><use href="/static/icons.svg#i-fingerprint"/></svg></div>
       <h2>Welcome back</h2>
-      <p class="muted">Sign in with the account your admin gave you.</p>
-      <label class="field"><span>Username</span><input name="username" autocomplete="username" required autocapitalize="none" spellcheck="false" placeholder="a.karimov"></label>
-      <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required placeholder="••••••••••"></label>
+      <p class="muted">Sign in with the passkey on this device. Your phone will ask for your fingerprint, face or screen lock.</p>
       <p class="err" id="e-login"></p>
-      <button class="btn primary block" type="submit">Continue<svg><use href="/static/icons.svg#i-chevron-right"/></svg></button>
-    </form>
+      <button class="btn primary block big" id="b-passkey" type="button"><svg><use href="/static/icons.svg#i-fingerprint"/></svg>Sign in with passkey</button>
+      <p class="fine center">No passkey on this device? Ask your admin for a setup link.</p>
+    </div>
 
-    <form id="f-code" class="auth-form hidden" autocomplete="off">
-      <div class="step-icon"><svg><use href="/static/icons.svg#i-lock"/></svg></div>
-      <h2 id="code-title">Enter your code</h2>
-      <p class="muted" id="code-sub">Open your authenticator app and type the 6-digit code.</p>
-      <div id="enroll" class="enroll hidden">
-        <img id="qr" alt="QR code for your authenticator app" width="176" height="176">
-        <div>
-          <p>Scan with Google Authenticator, Microsoft Authenticator or Aegis. You only do this once.</p>
-          <p class="fine">Can't scan? Enter this key:</p>
-          <code id="secret" class="secret"></code>
-        </div>
-      </div>
-      <input class="otp" name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" required placeholder="000000" aria-label="6-digit code">
-      <p class="err" id="e-code"></p>
-      <button class="btn primary block" type="submit">Verify</button>
-      <button type="button" class="btn quiet block" id="b-back">Use a different account</button>
-    </form>
-
-    <form id="f-pw" class="auth-form hidden">
+    <div id="f-setup" class="auth-form hidden">
       <div class="step-icon"><svg><use href="/static/icons.svg#i-key-round"/></svg></div>
-      <h2>Choose your password</h2>
-      <p class="muted">Replace the temporary one. Use at least 10 characters; a short sentence works well.</p>
-      <label class="field"><span>Temporary password</span><input name="current" type="password" autocomplete="current-password" required></label>
-      <label class="field"><span>New password</span><input name="new" type="password" autocomplete="new-password" minlength="10" required></label>
-      <div class="meter"><i id="pw-meter"></i></div>
-      <label class="field"><span>Repeat new password</span><input name="new2" type="password" autocomplete="new-password" minlength="10" required></label>
-      <p class="err" id="e-pw"></p>
-      <button class="btn primary block" type="submit">Save and continue</button>
-    </form>
+      <h2 id="setup-title">Create your passkey</h2>
+      <p class="muted" id="setup-sub"></p>
+      <ol class="steps">
+        <li>Press the button below.</li>
+        <li>Confirm with your fingerprint, face or screen lock.</li>
+        <li>That's it. Next time, you sign in the same way.</li>
+      </ol>
+      <label class="field"><span>Name this device <small class="muted">(optional)</small></span><input id="setup-device" maxlength="60" placeholder="My phone"></label>
+      <p class="err" id="e-setup"></p>
+      <button class="btn primary block big" id="b-setup" type="button"><svg><use href="/static/icons.svg#i-fingerprint"/></svg>Create passkey</button>
+    </div>
     <p class="auth-legal">Authorized institute staff only. Access is monitored.</p>
   </section>
 </main>
@@ -164,7 +148,6 @@
     <button data-tab="students"><svg><use href="/static/icons.svg#i-users"/></svg>Students</button>
     <button data-tab="import"><svg><use href="/static/icons.svg#i-file-spreadsheet"/></svg>Import</button>
     <button data-tab="users"><svg><use href="/static/icons.svg#i-key-round"/></svg>Staff accounts</button>
-    <button data-tab="access"><svg><use href="/static/icons.svg#i-lock"/></svg>Access links</button>
     <button data-tab="audit"><svg><use href="/static/icons.svg#i-scroll-text"/></svg>Activity log</button>
   </nav>
 
@@ -226,7 +209,7 @@
     </section>
 
     <section id="t-users" class="tabpane hidden">
-      <header class="page-head"><div><h1>Staff accounts</h1><p class="muted">Only people listed here can sign in.</p></div></header>
+      <header class="page-head"><div><h1>Staff accounts</h1><p class="muted">Only people listed here can sign in. Each person gets a one-time link to create a passkey on their phone.</p></div></header>
       <form id="f-user" class="box inline-form">
         <label class="field"><span>Username</span><input name="username" placeholder="a.karimov" required autocapitalize="none"></label>
         <label class="field"><span>Full name</span><input name="full_name" placeholder="Aziz Karimov"></label>
@@ -235,25 +218,8 @@
       </form>
       <div id="u-msg" class="callout hidden"></div>
       <div class="tablewrap"><table class="grid"><thead><tr>
-        <th>Person</th><th>Role</th><th>Status</th><th></th>
+        <th>Person</th><th>Role</th><th>Passkeys</th><th>Status</th><th></th>
       </tr></thead><tbody id="u-rows"></tbody></table></div>
-    </section>
-
-    <section id="t-access" class="tabpane hidden">
-      <header class="page-head"><div><h1>Access links</h1><p class="muted">To everyone else, every address on this site shows "Page not found". A person needs a personal access link before they can even see the sign-in page.</p></div></header>
-      <form id="f-invite" class="box inline-form">
-        <label class="field"><span>Who is it for?</span><input name="label" placeholder="Aziz Karimov, phone" required maxlength="80"></label>
-        <label class="field narrow"><span>Valid for</span><select name="hours"><option value="2">2 hours</option><option value="24">1 day</option><option value="48" selected>2 days</option><option value="168">7 days</option></select></label>
-        <button class="btn primary" type="submit"><svg><use href="/static/icons.svg#i-plus"/></svg>Create link</button>
-      </form>
-      <div id="inv-msg" class="callout hidden"></div>
-      <div class="tablewrap"><table class="grid"><thead><tr>
-        <th>Device</th><th>Status</th><th></th>
-      </tr></thead><tbody id="inv-rows"></tbody></table></div>
-      <div class="box help">
-        <h3>How it works</h3>
-        <p>Each link works <b>once</b> and unlocks the site on <b>one device</b> for 180 days. They still need their own username, password and authenticator code to sign in. Revoking a device locks it out at once, even if someone is signed in on it.</p>
-      </div>
     </section>
 
     <section id="t-audit" class="tabpane hidden">
@@ -295,6 +261,7 @@
   </form>
 </main>
 
+<script src="/static/vendor/simplewebauthn-browser.min.js"></script>
 <script src="/static/vendor/leaflet.js"></script>
 <script src="/static/vendor/protomaps-leaflet.js"></script>
 <script src="/static/app.js"></script>

@@ -38,8 +38,7 @@
     const r = await fetch(path, opt);
     let data = null;
     try { data = await r.json(); } catch (_) {}
-    if (r.status === 404 && !data) { location.reload(); throw new Error("Access removed"); }
-    if (r.status === 401 && !["/api/login", "/api/2fa", "/api/me"].includes(path)) { location.href = "/"; throw new Error("Signed out"); }
+    if (r.status === 401 && !path.startsWith("/api/login") && path !== "/api/me") { location.href = "/"; throw new Error("Signed out"); }
     if (!r.ok) throw new Error((data && data.error) || "Something went wrong. Try again.");
     return data;
   }
@@ -70,61 +69,60 @@
 
   let ME = null, HAS_MAP = false;
 
-  // ------------------------------------------------------------ sign-in
+  // ------------------------------------------------------------ passkey sign-in + setup
+  const WA = window.SimpleWebAuthnBrowser;
   function showAuth(which) {
     $$("#topbar, #v-map, #v-admin").forEach((e) => show(e, false));
     show($("#v-login"));
-    ["#f-login", "#f-code", "#f-pw"].forEach((f) => show($(f), f === which));
-    const first = $(which).querySelector("input:not([type=hidden])"); if (first) setTimeout(() => first.focus(), 50);
+    ["#f-login", "#f-setup"].forEach((f) => show($(f), f === which));
   }
+  function passkeyError(e) {
+    if (e && e.name === "NotAllowedError") return "Cancelled, or your device didn't confirm. Try again.";
+    if (e && e.name === "InvalidStateError") return "This device already has a passkey for this account. Just sign in.";
+    return (e && e.message) || "Something went wrong. Try again.";
+  }
+  function supportsPasskeys() { return !!(WA && WA.browserSupportsWebAuthn && WA.browserSupportsWebAuthn()); }
 
-  $("#f-login").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const f = ev.target, btn = f.querySelector("button"); $("#e-login").textContent = "";
+  $("#b-passkey").addEventListener("click", async () => {
+    const btn = $("#b-passkey"); $("#e-login").textContent = "";
+    if (!supportsPasskeys()) { $("#e-login").textContent = "This browser can't use passkeys. Use an up-to-date Chrome or Safari."; return; }
     btn.disabled = true;
     try {
-      const r = await api("POST", "/api/login", { username: f.username.value, password: f.password.value });
-      f.password.value = "";
-      const enroll = r.next === "enroll";
-      show($("#enroll"), enroll);
-      $("#code-title").textContent = enroll ? "Set up two-step sign-in" : "Enter your code";
-      $("#code-sub").textContent = enroll ? "This keeps your account safe even if someone learns your password." : "Open your authenticator app and type the 6-digit code.";
-      if (enroll) { $("#qr").src = r.qr; $("#secret").textContent = r.secret; }
-      showAuth("#f-code");
-    } catch (e) { $("#e-login").textContent = e.message; }
+      const opts = await api("POST", "/api/login/options", {});
+      const response = await WA.startAuthentication({ optionsJSON: opts });
+      await api("POST", "/api/login/verify", { response });
+      boot();
+    } catch (e) { $("#e-login").textContent = passkeyError(e); }
     finally { btn.disabled = false; }
   });
 
-  const codeInput = $("#f-code").code;
-  codeInput.addEventListener("input", () => {
-    codeInput.value = codeInput.value.replace(/\D/g, "").slice(0, 6);
-    if (codeInput.value.length === 6) $("#f-code").requestSubmit();
-  });
-  $("#f-code").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const f = ev.target; $("#e-code").textContent = "";
+  let SETUP_TOKEN = null;
+  async function showSetup(token) {
+    SETUP_TOKEN = token;
+    showAuth("#f-setup");
     try {
-      const r = await api("POST", "/api/2fa", { code: f.code.value });
-      f.code.value = ""; $("#qr").removeAttribute("src"); $("#secret").textContent = "";
-      if (r.must_change_pw) showAuth("#f-pw"); else boot();
-    } catch (e) { $("#e-code").textContent = e.message; f.code.value = ""; }
-  });
-  $("#b-back").addEventListener("click", () => showAuth("#f-login"));
-
-  $("#f-pw").new.addEventListener("input", (e) => {
-    const v = e.target.value, score = Math.min(4, Math.floor(v.length / 4) + (/[^a-z]/i.test(v) ? 1 : 0));
-    const m = $("#pw-meter");
-    m.style.width = (score * 25) + "%";
-    m.style.background = score < 3 ? "var(--todo)" : "var(--done)";
-  });
-  $("#f-pw").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const f = ev.target; $("#e-pw").textContent = "";
-    if (f.new.value !== f.new2.value) { $("#e-pw").textContent = "The new passwords don't match"; return; }
+      const r = await api("GET", `/api/setup/${encodeURIComponent(token)}`);
+      $("#setup-title").textContent = r.first ? "Set up the first admin" : r.existing ? "Add a passkey on this device" : "Create your passkey";
+      $("#setup-sub").textContent = `For ${r.full_name || r.username} (${r.username}). This link works once.`;
+    } catch (e) {
+      $("#setup-title").textContent = "This link has been used";
+      $("#setup-sub").textContent = e.message;
+      show($("#b-setup"), false); show($("#setup-device").closest(".field"), false); show($(".steps"), false);
+    }
+  }
+  $("#b-setup").addEventListener("click", async () => {
+    const btn = $("#b-setup"); $("#e-setup").textContent = "";
+    if (!supportsPasskeys()) { $("#e-setup").textContent = "This browser can't use passkeys. Use an up-to-date Chrome or Safari."; return; }
+    btn.disabled = true;
     try {
-      await api("POST", "/api/password", { current: f.current.value, new: f.new.value });
-      f.reset(); toast("Password saved"); boot();
-    } catch (e) { $("#e-pw").textContent = e.message; }
+      const t = encodeURIComponent(SETUP_TOKEN);
+      const opts = await api("POST", `/api/setup/${t}/options`, {});
+      const response = await WA.startRegistration({ optionsJSON: opts });
+      await api("POST", `/api/setup/${t}/verify`, { response, device: $("#setup-device").value.trim() });
+      history.replaceState(null, "", "/");
+      toast("Passkey created"); boot();
+    } catch (e) { $("#e-setup").textContent = passkeyError(e); }
+    finally { btn.disabled = false; }
   });
 
   $("#b-logout").addEventListener("click", async () => {
@@ -332,15 +330,14 @@
   // ------------------------------------------------------------ admin
   const A = { map: null, pin: null, editing: null, timer: null };
   const ACTIONS = {
-    login: "Signed in", login_failed: "Failed sign-in", login_blocked: "Sign-in blocked", "2fa_failed": "Wrong code",
-    password_ok: "Password accepted", password_changed: "Changed password", nearby: "Searched nearby",
+    login: "Signed in", login_failed: "Failed sign-in", nearby: "Searched nearby",
     view_student: "Opened student", visit: "Logged a visit", import: "Imported file", export: "Exported students",
     student_added: "Added student", student_updated: "Edited student", student_deleted: "Deleted student",
     user_created: "Created account", user_reset: "Reset account", user_disable: "Disabled account",
-    user_enable: "Enabled account", setup: "Site set up", access_link_created: "Created access link",
-    access_link_used: "Access link opened", access_revoked: "Removed access"
+    user_enable: "Enabled account", user_link: "Made a setup link", setup: "First admin set up",
+    passkey_added: "Added a passkey"
   };
-  const actionDot = (a) => /fail|block|delete|disable|revoked/.test(a) ? "warn" : /visit|login$|added/.test(a) ? "ok" : "";
+  const actionDot = (a) => /fail|block|delete|disable|reset/.test(a) ? "warn" : /visit|login$|added/.test(a) ? "ok" : "";
 
   function initAdmin() { show($("#v-admin")); loadStats(); }
 
@@ -348,7 +345,7 @@
   function openTab(tab) {
     $$(".side button").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab));
     $$(".tabpane").forEach((p) => show(p, p.id === "t-" + tab));
-    ({ overview: loadStats, students: loadStudents, users: loadUsers, audit: loadAudit, access: loadInvites })[tab]?.();
+    ({ overview: loadStats, students: loadStudents, users: loadUsers, audit: loadAudit })[tab]?.();
   }
 
   async function loadStats() {
@@ -491,67 +488,52 @@
     } catch (e) { out.replaceChildren(el("span", { class: "err" }, e.message || "Couldn't read that file. Use .xlsx or .csv.")); show(out); }
   });
 
-  // access links
-  $("#f-invite").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const f = ev.target;
-    try {
-      const r = await api("POST", "/api/admin/invites", { label: f.label.value, hours: +f.hours.value });
-      const box = $("#inv-msg"), input = el("input", { value: r.link, readonly: "readonly", class: "linkbox" });
-      box.replaceChildren(el("b", null, `Access link for ${f.label.value.trim()}`),
-        el("div", { class: "row" }, input, el("button", { class: "btn primary", type: "button", onclick: async () => {
-          try { await navigator.clipboard.writeText(r.link); toast("Link copied"); } catch (_) { input.select(); } } }, icon("copy"), "Copy")),
-        el("p", { class: "muted" }, `Send it privately to that person. It works once, on one device, within ${r.hours} hours. After that it shows "Page not found" like every other address. It won't be shown again.`));
-      show(box); f.reset(); loadInvites();
-    } catch (e) { toast(e.message); }
-  });
-  async function loadInvites() {
-    try {
-      const r = await api("GET", "/api/admin/invites"), tb = $("#inv-rows"); tb.replaceChildren();
-      for (const x of r.invites) {
-        const expired = x.pending && x.expires < Date.now() / 1000;
-        const status = x.revoked ? el("span", { class: "warn-text" }, icon("ban"), "Revoked")
-          : x.used_at ? el("span", { class: "ok-text" }, icon("shield-check"), `In use since ${relTime(x.used_at)}`)
-          : expired ? el("span", { class: "muted" }, "Expired, never opened")
-          : el("span", { class: "muted" }, `Not opened yet · expires ${fmtTime(x.expires)}`);
-        tb.append(el("tr", null, el("td", null, el("b", null, x.label), el("br"), el("small", { class: "muted" }, `by ${x.by} · ${fmtTime(x.created)}`)),
-          el("td", null, status),
-          el("td", { class: "td-actions" }, x.revoked || expired ? null : el("button", { class: "btn sm", onclick: async () => {
-            try { await api("POST", `/api/admin/invites/${x.id}/revoke`); toast("Access removed"); loadInvites(); } catch (e) { toast(e.message); } } }, icon("ban"), "Revoke"))));
-      }
-    } catch (e) { toast(e.message); }
-  }
-
-  function showTempPassword(username, pw) {
-    const m = $("#u-msg");
-    m.replaceChildren(el("b", null, `Temporary password for ${username}`), el("br"), el("code", null, pw),
-      el("p", { class: "muted" }, "Give it to them in person. At first sign-in they'll link an authenticator app and choose their own password. It won't be shown again."));
-    show(m);
+  function showLink(who, link, note) {
+    const box = $("#u-msg"), input = el("input", { value: link, readonly: "readonly", class: "linkbox" });
+    box.replaceChildren(el("b", null, `Setup link for ${who}`),
+      el("div", { class: "row" }, input, el("button", { class: "btn primary", type: "button", onclick: async () => {
+        try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch (_) { input.select(); } } }, icon("copy"), "Copy")),
+      el("p", { class: "muted" }, note || "Send it to them privately. They open it on their phone and confirm with fingerprint or face. It works once and won't be shown again."));
+    show(box); box.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
   $("#f-user").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const f = ev.target;
     try {
       const r = await api("POST", "/api/admin/users", { username: f.username.value, full_name: f.full_name.value, role: f.role.value });
-      showTempPassword(f.username.value.trim().toLowerCase(), r.temp_password); f.reset(); loadUsers();
+      showLink(f.full_name.value.trim() || f.username.value.trim(), r.link); f.reset(); loadUsers();
     } catch (e) { toast(e.message); }
   });
   async function loadUsers() {
     try {
       const r = await api("GET", "/api/admin/users"), tb = $("#u-rows"); tb.replaceChildren();
       for (const u of r.users) {
-        const act = (action, label, ic) => el("button", { class: "btn sm", onclick: async () => {
-          try { const x = await api("POST", `/api/admin/users/${u.id}/${action}`); if (x.temp_password) showTempPassword(u.username, x.temp_password); else toast("Done"); loadUsers(); }
-          catch (e) { toast(e.message); } } }, icon(ic), label);
+        const who = u.full_name || u.username;
+        const act = (action, label, ic, confirmText) => {
+          const b = el("button", { class: "btn sm", onclick: async () => {
+            if (confirmText && b.dataset.c !== "1") { b.dataset.c = "1"; b.lastChild.textContent = confirmText; setTimeout(() => { b.dataset.c = ""; b.lastChild.textContent = label; }, 4000); return; }
+            try {
+              const x = await api("POST", `/api/admin/users/${u.id}/${action}`);
+              if (x.link) showLink(who, x.link, action === "reset" ? "Their old passkeys were removed and they were signed out. Send this new link privately." : "Send it privately. Opening it on another phone or computer adds a passkey for that device. It works once.");
+              else toast("Done");
+              loadUsers();
+            } catch (e) { toast(e.message); } } }, icon(ic), label);
+          return b;
+        };
         const status = !u.active ? el("span", { class: "warn-text" }, icon("ban"), "Disabled")
-          : !u.totp_on ? el("span", { class: "muted" }, "Waiting for first sign-in")
+          : !u.passkeys.length ? el("span", { class: "muted" }, "Waiting for setup")
           : el("span", { class: "ok-text" }, icon("shield-check"), "Active");
+        const keys = u.passkeys.length
+          ? el("div", { class: "keys" }, u.passkeys.map((k) => el("div", null, `${k.name} · ${k.last_used ? "used " + relTime(k.last_used) : "not used yet"}`)))
+          : el("span", { class: "muted" }, u.setup_pending ? "Link sent" : "None");
         tb.append(el("tr", null,
-          el("td", null, el("div", { class: "person" }, avatar(u.full_name || u.username, "", hueFor(u.username)),
-            el("div", null, el("b", null, u.full_name || u.username), el("small", null, u.username)))),
-          el("td", null, el("span", { class: "chip" }, u.role)), el("td", null, status),
+          el("td", null, el("div", { class: "person" }, avatar(who, "", hueFor(u.username)),
+            el("div", null, el("b", null, who), el("small", null, u.username)))),
+          el("td", null, el("span", { class: "chip" }, u.role)), el("td", null, keys), el("td", null, status),
           el("td", { class: "td-actions" }, el("div", { class: "row end" },
-            act("reset", "Reset", "rotate-ccw"), u.active ? act("disable", "Disable", "ban") : act("enable", "Enable", "check")))));
+            act("link", "Add device", "plus"),
+            act("reset", "Reset", "rotate-ccw", "Click again to reset"),
+            u.active ? act("disable", "Disable", "ban", "Click again to disable") : act("enable", "Enable", "check")))));
       }
     } catch (e) { toast(e.message); }
   }
@@ -567,13 +549,14 @@
 
   // ------------------------------------------------------------ start
   async function boot() {
+    const sm = location.pathname.match(/^\/setup\/([\w-]+)$/);
+    if (sm) { showSetup(sm[1]); return; }
     let me;
     try { me = await api("GET", "/api/me"); } catch (_) { showAuth("#f-login"); return; }
     ME = me;
     try { HAS_MAP = (await fetch("/map.pmtiles", { method: "HEAD", credentials: "same-origin" })).ok; } catch (_) {}
     $$(".app-name").forEach((e) => (e.textContent = me.app_name));
     document.title = me.app_name;
-    if (me.must_change_pw) { showAuth("#f-pw"); return; }
     show($("#v-login"), false); show($("#topbar"));
     $("#me-avatar").replaceWith(Object.assign(avatar(me.full_name || me.username, "", hueFor(me.username)), { id: "me-avatar" }));
     $("#me-name").textContent = me.full_name || me.username; $("#me-role").textContent = me.role;

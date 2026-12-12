@@ -314,3 +314,7 @@ textarea{resize:vertical}
 }
 .linkbox{flex:1 1 260px;font:13px ui-monospace,SFMono-Regular,Menlo,monospace;margin:8px 0}
 .setup{min-height:100vh}
+.btn.big{padding:15px 18px;font-size:15px}
+.center{text-align:center;margin-top:14px}
+.steps{margin:14px 0 4px;padding-left:20px;color:var(--text-2);font-size:14px;display:grid;gap:6px}
+.keys{font-size:13px;color:var(--text-2)}
