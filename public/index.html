@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0d1117">
+<title>Student visits</title>
+<link rel="preload" href="/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<!-- ============================================================ sign-in -->
+<main id="v-login" class="auth hidden">
+  <aside class="auth-hero">
+    <div class="logo"><span class="logo-mark"><svg><use href="/static/icons.svg#i-map-pinned"/></svg></span><span class="app-name">Student visits</span></div>
+    <div class="hero-copy">
+      <p class="eyebrow">Staff only</p>
+      <h1>See which students live <em>near you</em>, wherever you are.</h1>
+      <ul class="hero-points">
+        <li><svg><use href="/static/icons.svg#i-eye-off"/></svg>Invisible to anyone without a personal invitation</li>
+        <li><svg><use href="/static/icons.svg#i-shield-check"/></svg>Student records are encrypted at rest</li>
+        <li><svg><use href="/static/icons.svg#i-key-round"/></svg>Password plus a code from your phone</li>
+        <li><svg><use href="/static/icons.svg#i-scroll-text"/></svg>Every record opened is logged</li>
+      </ul>
+    </div>
+    <p class="hero-foot">No Google. No Yandex. No trackers.</p>
+  </aside>
+
+  <section class="auth-side">
+    <form id="f-login" class="auth-form" autocomplete="on">
+      <h2>Welcome back</h2>
+      <p class="muted">Sign in with the account your admin gave you.</p>
+      <label class="field"><span>Username</span><input name="username" autocomplete="username" required autocapitalize="none" spellcheck="false" placeholder="a.karimov"></label>
+      <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required placeholder="••••••••••"></label>
+      <p class="err" id="e-login"></p>
+      <button class="btn primary block" type="submit">Continue<svg><use href="/static/icons.svg#i-chevron-right"/></svg></button>
+    </form>
+
+    <form id="f-code" class="auth-form hidden" autocomplete="off">
+      <div class="step-icon"><svg><use href="/static/icons.svg#i-lock"/></svg></div>
+      <h2 id="code-title">Enter your code</h2>
+      <p class="muted" id="code-sub">Open your authenticator app and type the 6-digit code.</p>
+      <div id="enroll" class="enroll hidden">
+        <img id="qr" alt="QR code for your authenticator app" width="176" height="176">
+        <div>
+          <p>Scan with Google Authenticator, Microsoft Authenticator or Aegis. You only do this once.</p>
+          <p class="fine">Can't scan? Enter this key:</p>
+          <code id="secret" class="secret"></code>
+        </div>
+      </div>
+      <input class="otp" name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" required placeholder="000000" aria-label="6-digit code">
+      <p class="err" id="e-code"></p>
+      <button class="btn primary block" type="submit">Verify</button>
+      <button type="button" class="btn quiet block" id="b-back">Use a different account</button>
+    </form>
+
+    <form id="f-pw" class="auth-form hidden">
+      <div class="step-icon"><svg><use href="/static/icons.svg#i-key-round"/></svg></div>
+      <h2>Choose your password</h2>
+      <p class="muted">Replace the temporary one. Use at least 10 characters; a short sentence works well.</p>
+      <label class="field"><span>Temporary password</span><input name="current" type="password" autocomplete="current-password" required></label>
+      <label class="field"><span>New password</span><input name="new" type="password" autocomplete="new-password" minlength="10" required></label>
+      <div class="meter"><i id="pw-meter"></i></div>
+      <label class="field"><span>Repeat new password</span><input name="new2" type="password" autocomplete="new-password" minlength="10" required></label>
+      <p class="err" id="e-pw"></p>
+      <button class="btn primary block" type="submit">Save and continue</button>
+    </form>
+    <p class="auth-legal">Authorized institute staff only. Access is monitored.</p>
+  </section>
+</main>
+
+<!-- ============================================================ top bar -->
+<header id="topbar" class="topbar hidden">
+  <a class="logo" href="/"><span class="logo-mark"><svg><use href="/static/icons.svg#i-map-pinned"/></svg></span><span class="app-name">Student visits</span></a>
+  <nav class="seg" aria-label="Sections">
+    <a href="/" id="n-map"><svg><use href="/static/icons.svg#i-map"/></svg><span>Nearby</span></a>
+    <a href="/admin" id="n-admin" class="hidden"><svg><use href="/static/icons.svg#i-layout-dashboard"/></svg><span>Admin</span></a>
+  </nav>
+  <div class="me">
+    <span class="avatar" id="me-avatar"></span>
+    <div class="me-text"><b id="me-name"></b><small id="me-role"></small></div>
+    <button class="icon-btn" id="b-logout" title="Sign out" aria-label="Sign out"><svg><use href="/static/icons.svg#i-log-out"/></svg></button>
+  </div>
+</header>
+
+<!-- ============================================================ nearby -->
+<main id="v-map" class="mapview hidden">
+  <div id="map" class="map" aria-label="Map"></div>
+  <div id="nomap" class="nomap hidden"><svg><use href="/static/icons.svg#i-layers"/></svg>Street map not installed yet. Positions are still exact.</div>
+
+  <div class="fabs">
+    <button id="b-pick" class="fab" title="Choose a point on the map" aria-label="Choose a point on the map"><svg><use href="/static/icons.svg#i-crosshair"/></svg></button>
+    <button id="b-locate" class="fab on" title="Follow my location" aria-label="Follow my location"><svg><use href="/static/icons.svg#i-locate-fixed"/></svg></button>
+  </div>
+  <div id="pickhint" class="pickhint hidden">Tap anywhere on the map to search around that spot</div>
+
+  <section id="panel" class="panel">
+    <button class="handle" id="handle" aria-label="Expand list"><i></i></button>
+
+    <div id="p-list">
+      <div class="p-head">
+        <div>
+          <h1>Around you</h1>
+          <p class="loc"><span class="pulse" id="loc-dot"></span><span id="status">Finding your location…</span></p>
+        </div>
+      </div>
+      <div class="stats">
+        <div><b id="st-in">0</b><span>in range</span></div>
+        <div class="todo"><b id="st-todo">0</b><span>to visit</span></div>
+        <div class="done"><b id="st-done">0</b><span>visited</span></div>
+      </div>
+      <div class="radius" role="group" aria-label="Search radius">
+        <button data-r="300">300 m</button><button data-r="1000" class="on">1 km</button><button data-r="2000">2 km</button><button data-r="5000">5 km</button>
+      </div>
+      <label class="search"><svg><use href="/static/icons.svg#i-search"/></svg><input id="flt" type="search" placeholder="Filter by name, group or street"></label>
+      <div class="filters">
+        <button class="tag on" data-f="all">All</button><button class="tag" data-f="todo">To visit</button><button class="tag" data-f="done">Visited</button>
+      </div>
+      <ul id="list" class="list"></ul>
+    </div>
+
+    <div id="p-detail" class="hidden">
+      <button class="back" id="b-close"><svg><use href="/static/icons.svg#i-chevron-right"/></svg>All students</button>
+      <div class="d-hero">
+        <span class="avatar xl" id="d-avatar"></span>
+        <div>
+          <h2 id="d-name"></h2>
+          <p class="d-sub"><span class="chip" id="d-group"></span><span id="d-no" class="muted"></span></p>
+        </div>
+      </div>
+      <div class="d-direction">
+        <span class="arrow" id="d-arrow"><svg><use href="/static/icons.svg#i-navigation-2"/></svg></span>
+        <div><b id="d-dist"></b><small id="d-dir"></small></div>
+        <span id="d-status" class="status-pill"></span>
+      </div>
+      <div class="actions">
+        <a class="btn" id="d-call"><svg><use href="/static/icons.svg#i-phone"/></svg>Call</a>
+        <button class="btn" id="d-copy"><svg><use href="/static/icons.svg#i-house"/></svg>Copy address</button>
+      </div>
+      <dl class="facts">
+        <div><dt>Address</dt><dd id="d-address"></dd></div>
+        <div><dt>Phone</dt><dd id="d-phone"></dd></div>
+        <div><dt>Notes</dt><dd id="d-notes"></dd></div>
+      </dl>
+      <form id="f-visit" class="visit">
+        <textarea name="note" rows="2" placeholder="How did the visit go? (optional)" maxlength="1000"></textarea>
+        <button class="btn primary block" type="submit"><svg><use href="/static/icons.svg#i-circle-check"/></svg>Mark as visited</button>
+      </form>
+      <h3>Visit history</h3>
+      <ol id="d-visits" class="timeline"></ol>
+    </div>
+  </section>
+</main>
+
+<!-- ============================================================ admin -->
+<main id="v-admin" class="admin hidden">
+  <nav class="side" role="tablist">
+    <button class="on" data-tab="overview"><svg><use href="/static/icons.svg#i-layout-dashboard"/></svg>Overview</button>
+    <button data-tab="students"><svg><use href="/static/icons.svg#i-users"/></svg>Students</button>
+    <button data-tab="import"><svg><use href="/static/icons.svg#i-file-spreadsheet"/></svg>Import</button>
+    <button data-tab="users"><svg><use href="/static/icons.svg#i-key-round"/></svg>Staff accounts</button>
+    <button data-tab="access"><svg><use href="/static/icons.svg#i-lock"/></svg>Access links</button>
+    <button data-tab="audit"><svg><use href="/static/icons.svg#i-scroll-text"/></svg>Activity log</button>
+  </nav>
+
+  <div class="content">
+    <section id="t-overview" class="tabpane">
+      <header class="page-head"><div><h1>Overview</h1><p class="muted">Everything stored on this server, at a glance.</p></div></header>
+      <div class="cards">
+        <div class="stat"><span class="ic blue"><svg><use href="/static/icons.svg#i-users"/></svg></span><b id="o-students">–</b><small>Students</small></div>
+        <div class="stat"><span class="ic coral"><svg><use href="/static/icons.svg#i-map-pin"/></svg></span><b id="o-missing">–</b><small>Missing a location</small></div>
+        <div class="stat"><span class="ic green"><svg><use href="/static/icons.svg#i-circle-check"/></svg></span><b id="o-week">–</b><small>Visits in the last 7 days</small></div>
+        <div class="stat"><span class="ic violet"><svg><use href="/static/icons.svg#i-key-round"/></svg></span><b id="o-staff">–</b><small>Active staff accounts</small></div>
+      </div>
+      <div class="two">
+        <div class="box">
+          <h3>Coverage</h3>
+          <div class="bar"><i id="o-bar"></i></div>
+          <p class="muted" id="o-cov"></p>
+          <h3>Visited at least once</h3>
+          <div class="bar green"><i id="o-bar2"></i></div>
+          <p class="muted" id="o-cov2"></p>
+        </div>
+        <div class="box">
+          <h3>Recent activity</h3>
+          <ul id="o-recent" class="feed"></ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="t-students" class="tabpane hidden">
+      <header class="page-head">
+        <div><h1>Students</h1><p class="muted" id="s-count"></p></div>
+        <div class="row">
+          <button id="b-export" class="btn"><svg><use href="/static/icons.svg#i-download"/></svg>Export</button>
+          <button id="b-new" class="btn primary"><svg><use href="/static/icons.svg#i-plus"/></svg>Add student</button>
+        </div>
+      </header>
+      <label class="search wide"><svg><use href="/static/icons.svg#i-search"/></svg><input id="s-q" type="search" placeholder="Search name, number, group or address"></label>
+      <div class="tablewrap"><table class="grid"><thead><tr>
+        <th>Student</th><th>Group</th><th>Address</th><th>Location</th><th></th>
+      </tr></thead><tbody id="s-rows"></tbody></table></div>
+    </section>
+
+    <section id="t-import" class="tabpane hidden">
+      <header class="page-head"><div><h1>Import</h1><p class="muted">Add or update many students at once from Excel or CSV.</p></div>
+        <button class="btn" id="b-template"><svg><use href="/static/icons.svg#i-download"/></svg>Template</button></header>
+      <label class="drop" id="drop">
+        <input type="file" id="i-file" accept=".xlsx,.xlsm,.csv">
+        <span class="ic blue big"><svg><use href="/static/icons.svg#i-upload"/></svg></span>
+        <b id="drop-name">Drop a spreadsheet here, or click to choose</b>
+        <small>.xlsx or .csv · up to 10 MB</small>
+      </label>
+      <div class="row end"><button class="btn primary" id="b-import">Import file</button></div>
+      <div id="i-result" class="result hidden"></div>
+      <div class="box help">
+        <h3>Columns</h3>
+        <p><b>Required:</b> student number, full name. <b>Optional:</b> group, phone, address, lat, lon, notes.</p>
+        <p class="muted">Names can be in English, Uzbek or Russian (<code>id</code>, <code>FIO</code>, <code>guruh</code>, <code>manzil</code>, <code>широта</code>…). Rows with a student number that already exists are updated, not duplicated.</p>
+      </div>
+    </section>
+
+    <section id="t-users" class="tabpane hidden">
+      <header class="page-head"><div><h1>Staff accounts</h1><p class="muted">Only people listed here can sign in.</p></div></header>
+      <form id="f-user" class="box inline-form">
+        <label class="field"><span>Username</span><input name="username" placeholder="a.karimov" required autocapitalize="none"></label>
+        <label class="field"><span>Full name</span><input name="full_name" placeholder="Aziz Karimov"></label>
+        <label class="field narrow"><span>Role</span><select name="role"><option value="staff">Staff</option><option value="admin">Admin</option></select></label>
+        <button class="btn primary" type="submit"><svg><use href="/static/icons.svg#i-user-plus"/></svg>Create</button>
+      </form>
+      <div id="u-msg" class="callout hidden"></div>
+      <div class="tablewrap"><table class="grid"><thead><tr>
+        <th>Person</th><th>Role</th><th>Status</th><th></th>
+      </tr></thead><tbody id="u-rows"></tbody></table></div>
+    </section>
+
+    <section id="t-access" class="tabpane hidden">
+      <header class="page-head"><div><h1>Access links</h1><p class="muted">To everyone else, every address on this site shows "Page not found". A person needs a personal access link before they can even see the sign-in page.</p></div></header>
+      <form id="f-invite" class="box inline-form">
+        <label class="field"><span>Who is it for?</span><input name="label" placeholder="Aziz Karimov, phone" required maxlength="80"></label>
+        <label class="field narrow"><span>Valid for</span><select name="hours"><option value="2">2 hours</option><option value="24">1 day</option><option value="48" selected>2 days</option><option value="168">7 days</option></select></label>
+        <button class="btn primary" type="submit"><svg><use href="/static/icons.svg#i-plus"/></svg>Create link</button>
+      </form>
+      <div id="inv-msg" class="callout hidden"></div>
+      <div class="tablewrap"><table class="grid"><thead><tr>
+        <th>Device</th><th>Status</th><th></th>
+      </tr></thead><tbody id="inv-rows"></tbody></table></div>
+      <div class="box help">
+        <h3>How it works</h3>
+        <p>Each link works <b>once</b> and unlocks the site on <b>one device</b> for 180 days. They still need their own username, password and authenticator code to sign in. Revoking a device locks it out at once, even if someone is signed in on it.</p>
+      </div>
+    </section>
+
+    <section id="t-audit" class="tabpane hidden">
+      <header class="page-head"><div><h1>Activity log</h1><p class="muted">The latest 300 events. Staff positions are never recorded.</p></div>
+        <button id="b-audit" class="btn"><svg><use href="/static/icons.svg#i-rotate-ccw"/></svg>Refresh</button></header>
+      <div class="tablewrap"><table class="grid"><thead><tr>
+        <th>When</th><th>Who</th><th>What</th><th>Detail</th><th>IP</th>
+      </tr></thead><tbody id="a-rows"></tbody></table></div>
+    </section>
+  </div>
+
+  <!-- editor drawer -->
+  <div id="scrim" class="scrim hidden"></div>
+  <form id="f-student" class="drawer hidden" aria-labelledby="ed-title">
+    <header><h2 id="ed-title">Student</h2><button type="button" class="icon-btn" id="b-cancel" aria-label="Close"><svg><use href="/static/icons.svg#i-x"/></svg></button></header>
+    <div class="drawer-body">
+      <div class="cols">
+        <label class="field"><span>Student number</span><input name="student_no" required></label>
+        <label class="field"><span>Group</span><input name="group_name"></label>
+        <label class="field wide"><span>Full name</span><input name="full_name" required></label>
+        <label class="field"><span>Phone</span><input name="phone" inputmode="tel"></label>
+        <label class="field wide"><span>Address</span><input name="address"></label>
+      </div>
+      <div class="field"><span>Home location <small class="muted">· click the map to place it</small></span></div>
+      <div id="edmap" class="edmap"></div>
+      <div class="cols">
+        <label class="field"><span>Latitude</span><input name="lat" inputmode="decimal"></label>
+        <label class="field"><span>Longitude</span><input name="lon" inputmode="decimal"></label>
+      </div>
+      <label class="field"><span>Notes</span><textarea name="notes" rows="3"></textarea></label>
+      <p class="err" id="e-student"></p>
+    </div>
+    <footer>
+      <button type="button" class="btn danger hidden" id="b-delete"><svg><use href="/static/icons.svg#i-trash-2"/></svg>Delete</button>
+      <span class="grow"></span>
+      <button type="button" class="btn" id="b-cancel2">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </footer>
+  </form>
+</main>
+
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/vendor/protomaps-leaflet.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "student-visits",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "secrets": "node scripts/make-secrets.mjs",
+    "demo-csv": "node scripts/demo-csv.mjs > demo-students.csv"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^10.0.0",
+    "qrcode": "^1.5.4"
+  }
+}
